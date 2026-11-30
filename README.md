@@ -45,19 +45,6 @@ Benchmark timing results are recorded in `results/bench.csv` and
 `results/bench_scaling.csv`; every row also records the `duckdb-read-stat`
 branch the extension was built from. Subsequent runs append to the datasets.
 
-The benchmark records the current branch of the vendored `duckdb-read-stat` extension
-(but you need to re-build manually after switching branches).
-Currently supported branches:
-- `develop` -- no changes compared to the upstream extension
-- `pull-reader-proto` -- patches a pull-based API into `ReadStat`, allowing the
-extension to keep the reader open
-- `parallel-proto` -- on top of `pull-reader-proto`, adds ability for multithreading,
-by building a row index for file formats that do not support random seeks in `O(1)`.
-Multithreading is only useful where it's not bottlenecked (for instance, batch
-processing in Python is in single batches); the task for reading the file
-and writing to a parquet file is the only one that illustrates the potential of 
-parallelisation.
-
 #### Design considerations
 
 **Lower bound for speed gains of DuckDB**
@@ -86,6 +73,22 @@ are as simple as possible - no missings, only numerics.
 
 
 See details in [src/bench/README.md](`src/bench/README.md`)
+
+#### Comparing different versions of duckdb-read-stat
+
+The benchmark records the current branch of the vendored `duckdb-read-stat` extension
+(but you need to re-build manually after switching branches).
+Currently supported branches:
+- `develop` -- no changes compared to the upstream extension
+- `pull-reader-proto` -- patches a pull-based API into `ReadStat`, allowing the
+extension to keep the reader open
+- `parallel-proto` -- on top of `pull-reader-proto`, adds ability for multithreading,
+by building a row index for file formats that do not support random seeks in `O(1)`.
+Multithreading is only useful where it's not bottlenecked (for instance, batch
+processing in Python is in single batches); the task for reading the file
+and writing to a parquet file is the only one that illustrates the potential of 
+parallelisation.
+
 
 #### Running native `readstat` features
 
