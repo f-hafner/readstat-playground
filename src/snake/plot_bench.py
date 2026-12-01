@@ -12,7 +12,9 @@ restricts the figure to one of them.
 (`python: read`, `R: read`), the bottom row is reads followed by a parquet sink
 (`python: read + write parquet`, `R: read + write parquet`).
 `duckdb_speedup.png` uses the same grid
-but plots the ratio native/DuckDB per branch (above 1 means DuckDB is faster).
+but plots the ratio native/DuckDB per branch (above 1 means DuckDB is faster),
+using only the ground-truth native reader (pyreadstat for Python, haven for R);
+polars_readstat appears in `mean_timing.png` only.
 Every read covers the whole file (there is no row limit). DuckDB bars are split per
 extension branch (one color per branch); native clients (pyreadstat,
 polars_readstat, haven) are pooled across branches into a single bar. Error
@@ -109,6 +111,9 @@ CLIENT_COLORS = {
 
 # Panels of mean_timing.png: (title, clients, tasks).
 # Speedup panels: (title, clients, tasks, native tool to compare against).
+# The speedup plot only draws DuckDB bars and compares them with the
+# ground-truth native reader (pyreadstat/haven); other native tools such as
+# polars_readstat appear in mean_timing.png only.
 SPEEDUP_PANELS = [
     ("python: read", ["pyreadstat", "duckdb (python)"], READ_TASKS, "pyreadstat"),
     ("R: read", ["haven", "duckdb (R)"], READ_TASKS, "haven"),
@@ -514,8 +519,12 @@ def plot_speedup(df: pd.DataFrame, out: Path) -> None:
                     ecolor="black",
                     capsize=3,
                 )
+            # Single-run bars have no CI (error is NaN), so include the plain
+            # heights: otherwise the y-limit stays at 1 and every ratio > 1 is
+            # clipped.
             top = max(
                 [top]
+                + heights
                 + [
                     height + error
                     for height, error in zip(heights, errors)
