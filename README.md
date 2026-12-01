@@ -32,7 +32,8 @@ make build
 
 #### Benchmarking 
 
-Compare running time of queries in `haven`, `pyreadstat`, and `duckdb`.
+Compare running time of queries in `haven`, `pyreadstat`, `polars_readstat`,
+and `duckdb`, for plain reads and for reads that also write parquet.
 
 ```
 make bench              # all formats, data/cbs/file.* (1M rows)

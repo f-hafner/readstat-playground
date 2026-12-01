@@ -4,6 +4,7 @@ One reader per tool:
 - DuckDB, through the read_stat() extension, consumed as Arrow batches
 - pyreadstat, reading the whole file at once
 - pyreadstat, chunked manually with row_offset/row_limit
+- polars-readstat, reading the whole file at once
 
 The manual chunking is intentional: pyreadstat's read_file_in_chunks() is not
 used here. Every chunk read re-opens the file and skips `row_offset` rows, so
@@ -18,14 +19,18 @@ own chunked implementation.
 #   "duckdb<2.0.0",
 #   "pyarrow",
 #   "tqdm",
+#   "polars-readstat",
 # ]
 # ///
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import math
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -33,9 +38,8 @@ import duckdb
 import polars as pl
 import pyarrow.parquet as pq
 import pyreadstat
+from polars_readstat import scan_readstat
 from tqdm import tqdm
-
-import logging
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +150,69 @@ def read_all_duckdb(
         batches, total=n_batches, desc="read_all_duck", unit="batch", disable=None
     ):
         pass
+
+
+def polars_readstat_path(in_file: str | Path, file_format: str) -> Path:
+    """Path to hand to polars-readstat.
+
+    polars-readstat picks the format from the file extension and has no format
+    override, so a row-compressed SPSS file (whose .sav_row_compress extension
+    it rejects) is read through a .sav symlink pointing at the same bytes. The
+    link lives in a temporary directory that is removed at interpreter exit and
+    is created once, so it is not re-created inside the timed region.
+    """
+    in_file = Path(in_file)
+    if file_format != "sav_row_compress":
+        return in_file
+    link = _POLARS_READSTAT_LINKS.get(in_file)
+    if link is None:
+        # One link per input file: the scaling benchmark reads several files in
+        # the same process, so the name cannot be fixed.
+        digest = hashlib.sha1(str(in_file.resolve()).encode()).hexdigest()[:12]
+        link = _polars_readstat_link_dir() / f"{in_file.stem}-{digest}.sav"
+        link.symlink_to(in_file.resolve())
+        _POLARS_READSTAT_LINKS[in_file] = link
+    return link
+
+
+def _polars_readstat_link_dir() -> Path:
+    """Lazily created temp directory holding the polars-readstat symlinks."""
+    global _POLARS_READSTAT_TMPDIR
+    if _POLARS_READSTAT_TMPDIR is None:
+        _POLARS_READSTAT_TMPDIR = tempfile.TemporaryDirectory(
+            prefix="read-stat-polars-readstat-"
+        )
+    return Path(_POLARS_READSTAT_TMPDIR.name)
+
+
+_POLARS_READSTAT_TMPDIR: tempfile.TemporaryDirectory | None = None
+_POLARS_READSTAT_LINKS: dict[Path, Path] = {}
+
+
+def polars_readstat_frame(
+    in_file: str | Path, file_format: str
+) -> pl.DataFrame:
+    """Read every row with polars-readstat into a polars dataframe.
+
+    `preserve_order=True` keeps the source row order, matching pyreadstat and
+    the ordered DuckDB reads (polars-readstat does not guarantee order by
+    default).
+    """
+    path = polars_readstat_path(in_file, file_format)
+    return scan_readstat(str(path), preserve_order=True).collect()
+
+
+def read_all_polars_readstat(in_file: str | Path, file_format: str) -> None:
+    """Read every column with polars-readstat in a single call; discard it."""
+    polars_readstat_frame(in_file, file_format)
+
+
+def read_all_parquet_polars_readstat(
+    in_file: str | Path, file_format: str, output_path: str | Path
+) -> None:
+    """Read every row with polars-readstat and sink them to parquet."""
+    path = polars_readstat_path(in_file, file_format)
+    scan_readstat(str(path), preserve_order=True).sink_parquet(str(output_path))
 
 
 def pyreadstat_reader(file_format: str) -> Callable:

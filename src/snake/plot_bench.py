@@ -1,4 +1,6 @@
-"""Plot benchmark results: DuckDB vs. the native bindings (pyreadstat, haven).
+"""Plot benchmark results: DuckDB vs. the native bindings.
+
+The native readers are pyreadstat, polars_readstat, and haven.
 
 The CSV written by `src/bench/run.sh` is append-only and has no run column, so
 consecutive benchmark runs are told apart by the start of each run's Python
@@ -6,12 +8,15 @@ block (`python, read_all, pyreadstat`). Rows are also tagged with the
 `duckdb-read-stat` branch; all branches are plotted by default, and `--branch`
 restricts the figure to one of them.
 
-`mean_timing.png` has three panels labelled by task: `python: read`, `R: read`,
-and `python: read + write parquet`. `duckdb_speedup.png` uses the same panels
+`mean_timing.png` has four panels in a 2x2 grid: the top row is plain reads
+(`python: read`, `R: read`), the bottom row is reads followed by a parquet sink
+(`python: read + write parquet`, `R: read + write parquet`).
+`duckdb_speedup.png` uses the same grid
 but plots the ratio native/DuckDB per branch (above 1 means DuckDB is faster).
 Every read covers the whole file (there is no row limit). DuckDB bars are split per
-extension branch (one color per branch); native clients (pyreadstat, haven) are
-pooled across branches into a single bar. Error bars are 95% confidence
+extension branch (one color per branch); native clients (pyreadstat,
+polars_readstat, haven) are pooled across branches into a single bar. Error
+bars are 95% confidence
 intervals (mean ± t(0.975, n-1)·SEM, SEM = sd/sqrt(runs)), drawn only for bars
 that average more than one run; the speedup propagates the SEMs of the two means
 in quadrature (treated as independent samples) with t on min(n)-1 df, i.e. wider
@@ -93,10 +98,11 @@ DUCKDB_BRANCH_COLORS = {
 FALLBACK_BRANCH_COLORS = ["tab:olive", "tab:pink", "tab:gray", "tab:cyan"]
 # Draw order: the native clients first, then DuckDB (pull reader before
 # "+ parallel").
-NATIVE_ORDER = ["pyreadstat", CHUNKED_TOOL, "haven"]
+NATIVE_ORDER = ["pyreadstat", "polars_readstat", CHUNKED_TOOL, "haven"]
 BRANCH_ORDER = ["pull-reader-proto", "parallel-proto", "develop"]
 CLIENT_COLORS = {
     "pyreadstat": "tab:blue",
+    "polars_readstat": "tab:red",
     CHUNKED_TOOL: "tab:cyan",
     "haven": "tab:green",
 }
@@ -112,14 +118,29 @@ SPEEDUP_PANELS = [
         PARQUET_TASKS,
         "pyreadstat",
     ),
+    (
+        "R: read + write parquet",
+        ["haven", "duckdb (R)"],
+        PARQUET_TASKS,
+        "haven",
+    ),
 ]
 
 MEAN_PANELS = [
-    ("python: read", ["pyreadstat", CHUNKED_TOOL, "duckdb (python)"], READ_TASKS),
+    (
+        "python: read",
+        ["pyreadstat", "polars_readstat", CHUNKED_TOOL, "duckdb (python)"],
+        READ_TASKS,
+    ),
     ("R: read", ["haven", "duckdb (R)"], READ_TASKS),
     (
         "python: read + write parquet",
-        ["pyreadstat", "duckdb (python)"],
+        ["pyreadstat", "polars_readstat", "duckdb (python)"],
+        PARQUET_TASKS,
+    ),
+    (
+        "R: read + write parquet",
+        ["haven", "duckdb (R)"],
         PARQUET_TASKS,
     ),
 ]
@@ -353,6 +374,17 @@ def _draw_panel(
     ax.grid(axis="y", alpha=0.3)
 
 
+# Panels are laid out in a grid: one row per task group (plain read, then
+# read + write parquet) and one column per client language (Python, then R).
+PANEL_COLUMNS = 2
+
+
+def _panel_grid(n_panels: int) -> tuple[int, int]:
+    """Rows/columns for the panel grid (at most PANEL_COLUMNS per row)."""
+    ncols = min(PANEL_COLUMNS, n_panels)
+    return math.ceil(n_panels / ncols), ncols
+
+
 def plot_means(df: pd.DataFrame, out: Path) -> None:
     """Mean timing per panel and tool, with one shared legend."""
     df = add_client_columns(df)
@@ -369,12 +401,15 @@ def plot_means(df: pd.DataFrame, out: Path) -> None:
         print("warning: no rows match the mean-timing panels")
         return
 
+    nrows, ncols = _panel_grid(len(panels))
     fig, axes = plt.subplots(
-        1, len(panels), figsize=(4.6 * len(panels), 4.4), squeeze=False
+        nrows, ncols, figsize=(4.6 * ncols, 4.4 * nrows), squeeze=False
     )
-    for ax, (title, stats) in zip(axes[0], panels):
+    for ax, (title, stats) in zip(axes.flat, panels):
         _draw_panel(ax, stats, columns, colors)
         ax.set_title(title)
+    for ax in axes.flat[len(panels):]:
+        ax.set_visible(False)
 
     fig.suptitle("Benchmark timing by tool (mean, 95% CI)")
     _add_shared_legend(fig, columns, colors, df)
@@ -441,11 +476,12 @@ def plot_speedup(df: pd.DataFrame, out: Path) -> None:
         print("warning: no rows match the speedup panels")
         return
 
+    nrows, ncols = _panel_grid(len(panels))
     fig, axes = plt.subplots(
-        1, len(panels), figsize=(4.6 * len(panels), 4.4), squeeze=False
+        nrows, ncols, figsize=(4.6 * ncols, 4.4 * nrows), squeeze=False
     )
     top = 0.0
-    for ax, (title, ratios) in zip(axes[0], panels):
+    for ax, (title, ratios) in zip(axes.flat, panels):
         groups = list(dict.fromkeys(ratios["group"]))
         columns = [column for column in duckdb_columns if column in set(ratios["column"])]
         width = 0.8 / max(len(columns), 1)

@@ -3,24 +3,25 @@
 #
 # Mirrors src/snake/bench.py: times haven::read_sav()/read_dta() and DuckDB
 # queries over the read_stat() extension on data/cbs/file.<format> (or
-# $IN_FILE) and writes the elapsed time to a CSV file passed as the first
-# command line argument.
+# $IN_FILE), both plain reads and reads followed by a parquet sink, and writes
+# the elapsed time to a CSV file passed as the first command line argument.
 #
 # Usage: Rscript bench.R <result_file> [sav|sav_row_compress|dta]
 #
 # Every task reads the whole file (there is no row limit). read_all_chunked is
 # Python-only: it reads the file in slices with pyreadstat's row_offset, and
-# haven has no equivalent, so it is omitted here. The same goes for
-# read_all_parquet (reading the file and sinking it to parquet); see
-# src/duck/bench.sql for the SQL omissions.
+# haven has no equivalent, so it is omitted here. The parquet sink uses
+# arrow::write_parquet() for haven and COPY ... (FORMAT parquet) for DuckDB;
+# see src/duck/bench.sql for the SQL omissions.
 #
 # Required packages (installed via renv, see Makefile):
-#   haven, duckdb, DBI, tictoc
+#   haven, arrow, duckdb, DBI, tictoc
 # The reason for the warmup is unexplored, but most likely
 # similar to python: that the libraries import more libraries
 # when they're called the first time.
 
 library(haven)
+library(arrow)
 library(tictoc)
 library(DBI)
 library(duckdb)
@@ -40,6 +41,9 @@ CHUNKSIZE <- 500000
 
 in_file <- "data/cbs/file.sav"
 file_format <- "sav"
+# Parquet outputs for read_all_parquet, created in main() and removed on exit.
+parquet_file <- NULL
+parquet_dir <- NULL
 extension_path <- "duckdb-read-stat/build/release/read_stat.duckdb_extension"
 
 
@@ -76,8 +80,10 @@ read_stat_call <- function() {
 
 
 # Mirrors get_con() in src/snake/readers.py: connection setup (including
-# loading the extension) happens outside the timed region.
-get_con <- function() {
+# loading the extension) happens outside the timed region. `parallel = TRUE`
+# matches the Python parquet sink: it lets COPY write one file per thread by
+# giving up insertion order.
+get_con <- function(parallel = FALSE) {
   con <- DBI::dbConnect(
     duckdb::duckdb(
       config = list(allow_unsigned_extensions = "true"),
@@ -86,6 +92,10 @@ get_con <- function() {
       shared_home = FALSE
     )
   )
+  if (parallel) {
+    DBI::dbExecute(con, "SET THREADS TO 4")
+    DBI::dbExecute(con, "SET preserve_insertion_order = false")
+  }
   DBI::dbExecute(con, sprintf("LOAD '%s'", extension_path))
   con
 }
@@ -130,6 +140,20 @@ time_read_all <- function() {
 }
 
 
+# Mirrors time_read_all_parquet() in src/snake/bench.py: read the whole file
+# with haven, then write it to parquet with arrow.
+time_read_all_parquet <- function() {
+  read_func <- reader()
+  tic()
+  df <- read_func(in_file)
+  arrow::write_parquet(df, parquet_file)
+  toc_out <- toc(quiet = TRUE)
+  elapsed <- unname(toc_out$toc - toc_out$tic)
+  log_info("read_all_parquet took %.4fs", elapsed)
+  elapsed
+}
+
+
 ### agent-edited: loading via duckdb
 # Mirrors time_read_all_duckdb() in src/snake/bench.py: the connection is set
 # up before timing starts, only the query (and its batched consumption) is
@@ -148,6 +172,28 @@ time_read_all_duck <- function() {
   DBI::dbDisconnect(con, shutdown = TRUE)
   elapsed <- unname(toc_out$toc - toc_out$tic)
   log_info("read_all_duck took %.4fs", elapsed)
+  elapsed
+}
+
+
+# Mirrors time_read_all_parquet_duckdb() in src/snake/bench.py: connection
+# setup is outside the timed region, and PER_THREAD_OUTPUT lets every DuckDB
+# thread write its own parquet file (so the connection must be parallel).
+time_read_all_parquet_duck <- function() {
+  con <- get_con(parallel = TRUE)
+  tic()
+  DBI::dbExecute(
+    con,
+    sprintf(
+      "COPY (SELECT * FROM %s) TO '%s' (FORMAT parquet, PER_THREAD_OUTPUT true)",
+      read_stat_call(),
+      parquet_dir
+    )
+  )
+  toc_out <- toc(quiet = TRUE)
+  DBI::dbDisconnect(con, shutdown = TRUE)
+  elapsed <- unname(toc_out$toc - toc_out$tic)
+  log_info("read_all_parquet_duck took %.4fs", elapsed)
   elapsed
 }
 
@@ -176,6 +222,10 @@ warmup_read_all_duck <- function() {
 main <- function(file_name, format_arg = "sav") {
   in_file <<- resolve_in_file(format_arg)
   file_format <<- format_arg
+  # Fresh parquet outputs for this run; removed when main() returns.
+  parquet_file <<- tempfile(fileext = ".parquet")
+  parquet_dir <<- tempfile("read-stat-r-parquet-")
+  on.exit(unlink(c(parquet_file, parquet_dir), recursive = TRUE), add = TRUE)
   log_info("language: R")
   log_info("reading %s (format: %s)", in_file, file_format)
   # Warm up the readers by reading the whole file before timing, mirroring the
@@ -187,11 +237,13 @@ main <- function(file_name, format_arg = "sav") {
   log_info("running warmup (not recorded): %s", paste(names(warmup_set), collapse = ", "))
   invisible(lapply(warmup_set, function(fn) fn()))
   # read_all_chunked is currently disabled (also commented out in Python) and
-  # is Python-only (pyreadstat row_offset). read_all_parquet is Python-only.
-  # Keep the order identical to Python's.
+  # is Python-only (pyreadstat row_offset). Keep the task order identical to
+  # Python's.
   benchmark_set <- list(
     list(task = "read_all", tool = "haven", fn = time_read_all),
-    list(task = "read_all", tool = "duckdb", fn = time_read_all_duck)
+    list(task = "read_all", tool = "duckdb", fn = time_read_all_duck),
+    list(task = "read_all_parquet", tool = "haven", fn = time_read_all_parquet),
+    list(task = "read_all_parquet", tool = "duckdb", fn = time_read_all_parquet_duck)
   )
   benchmark_labels <- vapply(
     benchmark_set,

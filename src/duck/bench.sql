@@ -7,8 +7,8 @@ LOAD 'duckdb-read-stat/build/release/read_stat.duckdb_extension';
 -- read_all: read every column of the whole file (the fixture has 1M rows;
 -- there is no row limit anywhere).
 FROM read_stat('@@IN_FILE@@'@@FORMAT_PARAM@@);
--- read_all_chunked (pyreadstat row_offset chunking) and read_all_parquet
--- (reading the file and writing parquet) are Python-only; see
--- src/RRR/bench.R for the same omissions.
+-- read_all_chunked (pyreadstat row_offset chunking) is Python-only. R
+-- benchmarks read_all_parquet too (haven/arrow and DuckDB COPY), but SQL does
+-- not; see src/RRR/bench.R.
 -- NULLs are correct; categorical labels not converted
 .quit

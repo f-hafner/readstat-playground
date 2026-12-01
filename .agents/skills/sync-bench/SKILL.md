@@ -71,17 +71,17 @@ pyreadstat ground truth changes.
   DuckDB variant.
 - Python's `benchmark_set` is keyed by `(task, tool)` tuples, where `task` is
   the canonical task name (`read_all`, `read_all_chunked`, `read_all_parquet`)
-  and `tool` is the implementation label (`pyreadstat`, `duckdb`).
-  `read_all_chunked` is currently **disabled** (commented out in Python);
-  `read_all` and `read_all_parquet` are active. Current order:
-  `(read_all, pyreadstat)`, `(read_all, duckdb)`,
-  `(read_all_parquet, pyreadstat)`, `(read_all_parquet, duckdb)`. Every task
-  reads the whole file: there is **no row limit** (`LIMIT`, `row_limit`, or
-  `n_max`) in any client.
+  and `tool` is the implementation label (`pyreadstat`, `polars_readstat`,
+  `duckdb`). `read_all_chunked` is currently **disabled** (commented out in
+  Python); `read_all` and `read_all_parquet` are active. Current order:
+  `(read_all, pyreadstat)`, `(read_all, polars_readstat)`, `(read_all, duckdb)`,
+  `(read_all_parquet, pyreadstat)`, `(read_all_parquet, polars_readstat)`,
+  `(read_all_parquet, duckdb)`. Every task reads the whole file: there is **no
+  row limit** (`LIMIT`, `row_limit`, or `n_max`) in any client.
 - R's `benchmark_set` is a list of entries of the form
   `list(task = ..., tool = ..., fn = ...)`. Use the same `task` labels as
   Python and keep the order identical; the R tools are `haven` (ground truth)
-  and `duckdb`.
+  and `duckdb`, and R has no `polars_readstat` equivalent.
 - SQL rows in `run.sh` use the same task names (without the `_duckdb` suffix)
   and the tool label `duckdb`, matching the DuckDB tool label used by the
   Python and R clients.
@@ -140,21 +140,24 @@ pyreadstat ground truth changes.
   polars frame and discards it; DuckDB streams Arrow record batches
   (`read_all_duckdb`); R reads with haven (`read_func(in_file)`) and with a
   `dbFetch(n = CHUNKSIZE)` loop; SQL simply runs `FROM read_stat(...)`.
-- Read + parquet sink (Python-only): reads the whole file and writes it to
+- Read + parquet sink (Python and R): reads the whole file and writes it to
   parquet. pyreadstat writes the polars frame with
-  `pyarrow.parquet.ParquetWriter`; DuckDB uses
-  `COPY (SELECT * FROM read_stat(...)) TO '<dir>'
+  `pyarrow.parquet.ParquetWriter` and polars-readstat uses `sink_parquet()`;
+  DuckDB uses `COPY (SELECT * FROM read_stat(...)) TO '<dir>'
   (FORMAT parquet, PER_THREAD_OUTPUT true)` so each thread writes its own file.
   That only happens on a connection opened with `get_con(parallel=True)`, which
   runs `SET preserve_insertion_order=false`: with the default (ordered) config
   DuckDB funnels the copy through one ordered sink and writes a single file at
-  ~100% CPU. Only `time_read_all_parquet_duckdb` passes `parallel=True`; every
+  ~100% CPU. Only the parquet-sink tasks pass `parallel=True`; every
   other task keeps insertion order so row order still matches the source file
   (needed by `verify_readers.py` and by chunk-by-chunk comparisons).
   `bench.py` writes into a `tempfile.TemporaryDirectory` opened around the
-  benchmark run, so the outputs are deleted when the session ends. There is no
-  R or SQL mirror (intentional; keep the omission documented in
-  `src/RRR/bench.R`, `src/duck/bench.sql`, and `src/bench/run.sh`).
+  benchmark run, and `bench.R` uses `tempfile()` paths removed by `on.exit`,
+  so the outputs are deleted when the run ends. R mirrors the task with
+  `haven::read_*()` + `arrow::write_parquet()` and with a `COPY ...
+  (FORMAT parquet, PER_THREAD_OUTPUT true)` on `get_con(parallel = TRUE)`.
+  There is no SQL mirror (intentional; keep the omission documented in
+  `src/duck/bench.sql` and `src/bench/run.sh`).
 - Format override: `sav_row_compress` files use a `.sav_row_compress`
   extension that the extension does not recognize, so `read_stat_call()` and
   the SQL mirror pass `format = 'sav'` for it (`@@FORMAT_PARAM@@` is that
@@ -177,9 +180,10 @@ pyreadstat ground truth changes.
 
 Before the timed benchmarks, Python's `main` runs a `warmup_set` whose results
 are discarded. Because there is no row limit anywhere, the warmup also reads
-the whole file (`read_all_pyreadstat()`, `read_all_duckdb()`), which triggers
-the lazy polars/pyarrow imports. The R mirror reproduces this with its own
-`warmup_set` list (`read_all`, `read_all_duck`), run via
+the whole file (`read_all_pyreadstat()`, `read_all_duckdb()`,
+`read_all_polars_readstat()`), which triggers the lazy polars/pyarrow imports.
+The R mirror reproduces this with its own `warmup_set` list (`read_all`,
+`read_all_duck`), run via
 `invisible(lapply(warmup_set, function(fn) fn()))`, before `benchmark_set`.
 Warmup entries never appear in the CSV — only `benchmark_set` is written.
 When adding a benchmark to Python's `benchmark_set`, consider whether it also
@@ -267,7 +271,7 @@ There are three DuckDB surfaces to keep in sync:
 | Task | pyreadstat (ground truth) | Python `duckdb` | R haven | R `duckdb` | SQL (`duckdb`) |
 |------|---------------------------|-----------------|---------|------------|-------------------|
 | `read_all` | read every column of the whole file | `fetch_record_batch(rows_per_batch=DEFAULT_CHUNKSIZE)`, discarded | read every column | `dbFetch(n = CHUNKSIZE)` loop, discarded | `FROM read_stat(...)` |
-| `read_all_parquet` | whole file written with `ParquetWriter` | `COPY ... TO '<dir>'` with `PER_THREAD_OUTPUT` | — | — | — |
+| `read_all_parquet` | whole file written with `ParquetWriter` | `COPY ... TO '<dir>'` with `PER_THREAD_OUTPUT` | haven read + `arrow::write_parquet()` | `COPY ... TO '<dir>'` with `PER_THREAD_OUTPUT` | — |
 | `read_all_chunked` *(disabled)* | manual `row_offset`/`row_limit` slices with `chunksize=300_000` | — | — (no haven equivalent) | — | — (no SQL equivalent) |
 
 The `read_all`/`read_all_chunked` batch loops (kept in the codebase) show a
@@ -276,17 +280,19 @@ with `number_of_rows()` before timing starts. The R `read_all` duckdb loop
 fetches `CHUNKSIZE` rows at a time for the same memory reason, and R has no
 progress bar.
 
-`read_all_parquet` is Python-only, and `read_all_chunked` has no R/SQL
-equivalent; both omissions must stay documented in `src/RRR/bench.R`,
-`src/duck/bench.sql`, and `src/bench/run.sh`. Apart from those, R's
-`benchmark_set` mirrors Python's active order and contents (currently the two
-`read_all` tasks), and commented-out entries must match across clients too.
+`read_all_parquet` has no SQL equivalent (R mirrors it with
+`arrow::write_parquet()` and DuckDB `COPY`), and `read_all_chunked` has no
+R/SQL equivalent; both omissions must stay documented in
+`src/duck/bench.sql` and `src/bench/run.sh`. R's `benchmark_set` mirrors
+Python's active task order and contents (the two `read_all` and two
+`read_all_parquet` entries), and commented-out entries must match across
+clients too.
 
 ### Warmup sets
 
 | Language | Warmup entries | Where |
 |----------|----------------|-------|
-| Python | `read_all`, `read_all_duckdb` (whole file) | `warmup_set` in `main` (`src/snake/bench.py`) |
+| Python | `read_all`, `read_all_duckdb`, `read_all_polars_readstat` (whole file) | `warmup_set` in `main` (`src/snake/bench.py`) |
 | R | `read_all`, `read_all_duck` (whole file) | `warmup_set` in `main` (`src/RRR/bench.R`) |
 | SQL | none | fresh `duckdb` CLI process per run |
 
@@ -299,10 +305,11 @@ equivalent; both omissions must stay documented in `src/RRR/bench.R`,
   path changes.
 - Keep R's header comment and SQL comments describing behavior in sync with the
   actual code.
-- The R DuckDB variant needs the `duckdb` and `DBI` R packages in addition to
-  `haven` and `tictoc`. `make bench` runs the `renv` target before
-  `src/bench/run.sh`, and `renv::init()` discovers dependencies from
-  `src/RRR/bench.R`; run `renv::install(c("duckdb", "DBI"))` followed by
+- The R DuckDB variant needs the `duckdb` and `DBI` R packages and the parquet
+  sink needs `arrow`, in addition to `haven` and `tictoc`. `make bench` runs
+  the `renv` target before `src/bench/run.sh`, and `renv::init()` discovers
+  dependencies from `src/RRR/bench.R`; run
+  `renv::install(c("duckdb", "DBI", "arrow"))` followed by
   `renv::snapshot()` (or just `make renv`) after changing R dependencies and
   commit the `renv.lock` change. The R `duckdb` package must bundle a DuckDB
   version compatible with the extension's `TARGET_DUCKDB_VERSION`
@@ -312,9 +319,10 @@ equivalent; both omissions must stay documented in `src/RRR/bench.R`,
   (cbs files in `data/cbs/`, generated by `src/snake/create_stat_file.py`,
   1M rows, 30 numeric columns; `BENCH_REPEATS=N` repeats the whole run, and
   the append-only CSV plus `plot_bench.py`'s run detection average over them),
-  `make scaling` (files in `data/scaling/`,
-  generated by `src/snake/create_scaling_stat_file.py`; default sizes
-  `100k 1m 10m`, with `50m` opt-in via `SIZES="... 50m"`), `make plot` (runs
+  `make scaling` (files in `data/scaling/`, generated by
+  `src/snake/create_scaling_stat_file.py`; default sizes `100k 1m 10m`, with
+  `50m` opt-in via `SIZES="... 50m"`; compares pyreadstat chunked,
+  polars-readstat streaming (`collect_batches`), and DuckDB), `make plot` (runs
   `plot_bench.py` (`mean_timing.png`, `duckdb_speedup.png`) and
   `plot_scaling.py` into `results/figs/`; DuckDB results are split per branch,
   native results are pooled across branches), `make build`

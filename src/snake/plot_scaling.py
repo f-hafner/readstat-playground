@@ -1,4 +1,5 @@
-"""Plot the scaling benchmark: pyreadstat chunking vs DuckDB.
+"""Plot the scaling benchmark: native readers (pyreadstat chunking,
+polars-readstat streaming) vs DuckDB.
 
 Reads the long-format CSV written by `src/snake/bench_scaling.py`:
 
@@ -49,9 +50,10 @@ COLUMNS = ["language", "task", "tool", "format", "size", "timing", "branch"]
 # The scaling benchmark is only meaningful for the pull-reader extension; the
 # parallel-proto branch is excluded from these plots.
 EXCLUDED_BRANCHES = {"parallel-proto"}
-TOOL_ORDER = ["pyreadstat_chunked", "duckdb"]
+TOOL_ORDER = ["pyreadstat_chunked", "polars_readstat", "duckdb"]
 TOOL_COLORS = {
     "pyreadstat_chunked": "tab:cyan",
+    "polars_readstat": "tab:red",
     "duckdb": "tab:orange",
 }
 FORMAT_ORDER = ["sav_row_compress", "sas7bdat"]

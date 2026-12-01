@@ -1,14 +1,16 @@
 #!/bin/bash
 # Benchmark runner: for every format, run the Python, R, and DuckDB clients on
 # data/cbs/file.<format> and append one CSV row per benchmarked (task, tool)
-# pair. read_all and read_all_chunked are currently disabled in all clients.
+# pair. read_all is active; read_all_chunked is currently disabled in the
+# Python client and has no R/SQL equivalent.
 #
 # The branch of the duckdb-read-stat submodule is exported as
 # DUCKDB_READ_STAT_BRANCH and appended to every row (bench.py and bench.R read
 # it too), so results from different branches stay distinguishable.
 #
-# read_all_chunked (pyreadstat row_offset chunking) and read_all_parquet
-# (parquet sink) are Python-only; see src/duck/bench.sql for the omissions.
+# read_all_chunked (pyreadstat row_offset chunking) has no R or SQL equivalent,
+# and read_all_parquet (parquet sink) has no SQL equivalent; R implements it
+# with haven/arrow and DuckDB COPY. See src/duck/bench.sql for the omissions.
 #
 declare CSV=${1:-results/bench.csv}
 declare FORMATS=${2:-sav sav_row_compress dta}

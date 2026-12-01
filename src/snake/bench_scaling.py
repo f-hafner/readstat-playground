@@ -1,6 +1,7 @@
-"""Time pyreadstat chunked reads against DuckDB for growing datasets.
+"""Time pyreadstat chunked reads, polars-readstat streaming reads, and DuckDB
+for growing datasets.
 
-Both readers stream the whole file and discard the batches, so the measurement
+All readers stream the whole file and discard the batches, so the measurement
 covers parsing/reading without materializing hundreds of millions of rows in
 memory. Results are appended in the same long format as results/bench.csv:
 
@@ -24,6 +25,7 @@ Usage:
 #   "polars",
 #   "pyarrow",
 #   "pyreadstat",
+#   "polars-readstat",
 #   "tqdm",
 # ]
 # ///
@@ -34,14 +36,15 @@ import argparse
 import csv
 import logging
 import time
+from functools import partial
 from pathlib import Path
 from typing import Iterable
-from tqdm import tqdm
 
 import duckdb
 import pyreadstat
-
-from readers import extension_branch
+from polars_readstat import scan_readstat
+from readers import extension_branch, polars_readstat_path
+from tqdm import tqdm
 
 # Keep in sync with src/snake/create_scaling_stat_file.py.
 SIZES: dict[str, int] = {
@@ -139,6 +142,29 @@ def time_duckdb(
     return time.perf_counter() - start, rows
 
 
+def time_polars_readstat(
+    path: Path, file_format: str, chunksize: int, n_rows: int
+) -> tuple[float, int]:
+    """Stream a file with polars-readstat batches; return elapsed seconds and rows."""
+    total_chunks = (n_rows + chunksize - 1) // chunksize
+    # polars-readstat chooses the format from the extension, so row-compressed
+    # SPSS files are read through a .sav symlink (see polars_readstat_path()).
+    scan_path = polars_readstat_path(path, file_format)
+    start = time.perf_counter()
+    batches = scan_readstat(str(scan_path)).collect_batches(chunk_size=chunksize)
+    rows = sum(
+        batch.height
+        for batch in tqdm(
+            batches,
+            total=total_chunks,
+            desc=f"polars_readstat {path.name}",
+            unit="chunk",
+            bar_format=BAR_FORMAT,
+        )
+    )
+    return time.perf_counter() - start, rows
+
+
 def warmup(
     path: Path, file_format: str, con: duckdb.DuckDBPyConnection, chunksize: int
 ) -> None:
@@ -154,6 +180,9 @@ def warmup(
     con.execute(
         f"SELECT * FROM {read_stat_call(path, file_format)} LIMIT 1"
     ).fetchall()
+    scan_readstat(str(polars_readstat_path(path, file_format))).head(
+        chunksize
+    ).collect()
 
 
 def write_rows(
@@ -228,35 +257,59 @@ def main() -> None:
 
     args.csv.parent.mkdir(parents=True, exist_ok=True)
     con = get_con()
+    # Pre-create the polars-readstat symlinks for every input so their setup is
+    # not part of any timed read.
+    for path in paths.values():
+        polars_readstat_path(path, args.file_format)
     warmup(paths[selected[0]], args.file_format, con, args.chunksize)
 
+    tool_order = ("pyreadstat_chunked", "polars_readstat", "duckdb")
     for size in selected:
         path = paths[size]
         expected_rows = SIZES[size]
         for repeat in range(args.repeats):
-            # Alternate the order so page-cache effects do not systematically
+            # Rotate the order so page-cache effects do not systematically
             # favour one tool.
-            duck_first = repeat % 2 == 1
-            if duck_first:
-                duck_elapsed, duck_rows = time_duckdb(
-                    con, path, args.file_format, args.chunksize, expected_rows
-                )
-                prs_elapsed, prs_rows = time_pyreadstat_chunked(
-                    path, args.file_format, args.chunksize, expected_rows
-                )
-            else:
-                prs_elapsed, prs_rows = time_pyreadstat_chunked(
-                    path, args.file_format, args.chunksize, expected_rows
-                )
-                duck_elapsed, duck_rows = time_duckdb(
-                    con, path, args.file_format, args.chunksize, expected_rows
-                )
+            readers = [
+                (
+                    "pyreadstat_chunked",
+                    partial(
+                        time_pyreadstat_chunked,
+                        path,
+                        args.file_format,
+                        args.chunksize,
+                        expected_rows,
+                    ),
+                ),
+                (
+                    "polars_readstat",
+                    partial(
+                        time_polars_readstat,
+                        path,
+                        args.file_format,
+                        args.chunksize,
+                        expected_rows,
+                    ),
+                ),
+                (
+                    "duckdb",
+                    partial(
+                        time_duckdb,
+                        con,
+                        path,
+                        args.file_format,
+                        args.chunksize,
+                        expected_rows,
+                    ),
+                ),
+            ]
+            shift = repeat % len(readers)
+            readers = readers[shift:] + readers[:shift]
+            measured = {tool: measure() for tool, measure in readers}
 
             entries: list[tuple[str, float]] = []
-            for tool, elapsed, rows in (
-                ("pyreadstat_chunked", prs_elapsed, prs_rows),
-                ("duckdb", duck_elapsed, duck_rows),
-            ):
+            for tool in tool_order:
+                elapsed, rows = measured[tool]
                 if rows != expected_rows:
                     logging.warning(
                         "%s read %s rows, expected %s",

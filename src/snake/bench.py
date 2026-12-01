@@ -14,6 +14,7 @@ Usage:
 #   "duckdb<2.0.0",
 #   "pyarrow",
 #   "tqdm",
+#   "polars-readstat",
 # ]
 # ///
 
@@ -32,7 +33,9 @@ from readers import (
     number_of_rows,
     read_all_duckdb,
     read_all_parquet_duckdb,
+    read_all_parquet_polars_readstat,
     read_all_parquet_pyreadstat,
+    read_all_polars_readstat,
     read_all_pyreadstat,
     read_all_pyreadstat_chunked,
     resolve_in_file,
@@ -53,7 +56,6 @@ def write_to_file(results: dict[tuple[str, str], float], file_format: str, file_
             )
 
 
-### ground truth: pyreadstat - human edited
 def time_read_all(in_file: str, file_format: str) -> float:
     start = time.perf_counter()
     read_all_pyreadstat(in_file, file_format)
@@ -80,7 +82,24 @@ def time_read_all_parquet(
     return elapsed
 
 
-### agent-edited: loading via duckdb
+def time_read_all_polars_readstat(in_file: str, file_format: str) -> float:
+    start = time.perf_counter()
+    read_all_polars_readstat(in_file, file_format)
+    elapsed = time.perf_counter() - start
+    logging.info("read_all_polars_readstat took %.4fs", elapsed)
+    return elapsed
+
+
+def time_read_all_parquet_polars_readstat(
+    in_file: str, file_format: str, output_path: Path
+) -> float:
+    start = time.perf_counter()
+    read_all_parquet_polars_readstat(in_file, file_format, output_path)
+    elapsed = time.perf_counter() - start
+    logging.info("read_all_parquet_polars_readstat took %.4fs", elapsed)
+    return elapsed
+
+
 def time_read_all_duckdb(in_file: str, file_format: str, n_rows: int) -> float:
     con = get_con()  # connection setup stays outside the timed region
     start = time.perf_counter()
@@ -113,6 +132,10 @@ def warmup_read_duckdb(in_file: str, file_format: str, n_rows: int) -> None:
     read_all_duckdb(get_con(), in_file, file_format, n_rows, DEFAULT_CHUNKSIZE)
 
 
+def warmup_read_polars_readstat(in_file: str, file_format: str) -> None:
+    read_all_polars_readstat(in_file, file_format)
+
+
 def main(file_name: str, file_format: str = "sav") -> None:
     in_file = resolve_in_file(file_format)
     # Metadata only, outside the timed region: the readers get the row count as
@@ -133,6 +156,9 @@ def main(file_name: str, file_format: str = "sav") -> None:
         "read_all_duckdb": functools.partial(
             warmup_read_duckdb, str(in_file), file_format, n_rows
         ),
+        "read_all_polars_readstat": functools.partial(
+            warmup_read_polars_readstat, str(in_file), file_format
+        ),
     }
     logging.info("running warmup (not recorded): %s", list(warmup_set))
     _ = {fn_name: fn() for fn_name, fn in warmup_set.items()}
@@ -143,9 +169,11 @@ def main(file_name: str, file_format: str = "sav") -> None:
         tmp_path = Path(tmp_dir)
         benchmark_set: dict[tuple[str, str], Callable[[], float]] = {
             ("read_all", "pyreadstat"): functools.partial(time_read_all, str(in_file), file_format),
+            ("read_all", "polars_readstat"): functools.partial(time_read_all_polars_readstat, str(in_file), file_format),
             #("read_all_chunked", "pyreadstat"): functools.partial(time_read_all_chunked, str(in_file), file_format, n_rows),
             ("read_all", "duckdb"): functools.partial(time_read_all_duckdb, str(in_file), file_format, n_rows),
             ("read_all_parquet", "pyreadstat"): functools.partial(time_read_all_parquet, str(in_file), file_format, tmp_path / "pyreadstat.parquet"),
+            ("read_all_parquet", "polars_readstat"): functools.partial(time_read_all_parquet_polars_readstat, str(in_file), file_format, tmp_path / "polars_readstat.parquet"),
             ("read_all_parquet", "duckdb"): functools.partial(time_read_all_parquet_duckdb, str(in_file), file_format, tmp_path / "duckdb"),
         }
         logging.info("running benchmarks (recorded): %s", list(benchmark_set))
