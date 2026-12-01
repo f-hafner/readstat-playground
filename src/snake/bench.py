@@ -39,6 +39,9 @@ from readers import (
     read_all_pyreadstat,
     read_all_pyreadstat_chunked,
     resolve_in_file,
+    select_max_duckdb,
+    select_max_polars_readstat,
+    select_max_pyreadstat,
 )
 
 # Dataset label written to the results csv (the files all live in data/cbs).
@@ -100,6 +103,22 @@ def time_read_all_parquet_polars_readstat(
     return elapsed
 
 
+def time_select_max(in_file: str, file_format: str) -> float:
+    start = time.perf_counter()
+    select_max_pyreadstat(in_file, file_format)
+    elapsed = time.perf_counter() - start
+    logging.info("select_max took %.4fs", elapsed)
+    return elapsed
+
+
+def time_select_max_polars_readstat(in_file: str, file_format: str) -> float:
+    start = time.perf_counter()
+    select_max_polars_readstat(in_file, file_format)
+    elapsed = time.perf_counter() - start
+    logging.info("select_max_polars_readstat took %.4fs", elapsed)
+    return elapsed
+
+
 def time_read_all_duckdb(in_file: str, file_format: str, n_rows: int) -> float:
     con = get_con()  # connection setup stays outside the timed region
     start = time.perf_counter()
@@ -119,6 +138,17 @@ def time_read_all_parquet_duckdb(
     read_all_parquet_duckdb(con, in_file, file_format, output_path)
     elapsed = time.perf_counter() - start
     logging.info("read_all_parquet_duck took %.4fs", elapsed)
+    return elapsed
+
+
+def time_select_max_duckdb(in_file: str, file_format: str) -> float:
+    # parallel=True: an aggregate does not depend on row order, so it can use
+    # multiple threads.
+    con = get_con(parallel=True)  # connection setup stays outside the timed region
+    start = time.perf_counter()
+    select_max_duckdb(con, in_file, file_format)
+    elapsed = time.perf_counter() - start
+    logging.info("select_max_duck took %.4fs", elapsed)
     return elapsed
 
 
@@ -175,6 +205,9 @@ def main(file_name: str, file_format: str = "sav") -> None:
             ("read_all_parquet", "pyreadstat"): functools.partial(time_read_all_parquet, str(in_file), file_format, tmp_path / "pyreadstat.parquet"),
             ("read_all_parquet", "polars_readstat"): functools.partial(time_read_all_parquet_polars_readstat, str(in_file), file_format, tmp_path / "polars_readstat.parquet"),
             ("read_all_parquet", "duckdb"): functools.partial(time_read_all_parquet_duckdb, str(in_file), file_format, tmp_path / "duckdb"),
+            ("select_max", "pyreadstat"): functools.partial(time_select_max, str(in_file), file_format),
+            ("select_max", "polars_readstat"): functools.partial(time_select_max_polars_readstat, str(in_file), file_format),
+            ("select_max", "duckdb"): functools.partial(time_select_max_duckdb, str(in_file), file_format),
         }
         logging.info("running benchmarks (recorded): %s", list(benchmark_set))
         results = {fn_name: fn() for fn_name, fn in benchmark_set.items()}

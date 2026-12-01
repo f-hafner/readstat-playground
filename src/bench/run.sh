@@ -1,8 +1,9 @@
 #!/bin/bash
 # Benchmark runner: for every format, run the Python, R, and DuckDB clients on
 # data/cbs/file.<format> and append one CSV row per benchmarked (task, tool)
-# pair. read_all is active; read_all_chunked is currently disabled in the
-# Python client and has no R/SQL equivalent.
+# pair. The active tasks are read_all, read_all_parquet, and select_max;
+# read_all_chunked is currently disabled in the Python client and has no R/SQL
+# equivalent.
 #
 # The branch of the duckdb-read-stat submodule is exported as
 # DUCKDB_READ_STAT_BRANCH and appended to every row (bench.py and bench.R read
@@ -43,4 +44,5 @@ for FORMAT in $FORMATS; do
     | duckdb -unsigned \
     | sed -nE 's/^Run Time \(s\): real ([0-9.]+) .*/\1/p')
   printf "%s,%s,%s,%s,%s,%s,%s\n" sql read_all duckdb "$FORMAT" "$SIZE" "${duckdb_times[0]}" "$BRANCH" >> "$CSV"
+  printf "%s,%s,%s,%s,%s,%s,%s\n" sql select_max duckdb "$FORMAT" "$SIZE" "${duckdb_times[1]}" "$BRANCH" >> "$CSV"
 done

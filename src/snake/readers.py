@@ -58,6 +58,8 @@ READERS: dict[str, Callable] = {
 FORMATS = tuple(READERS)
 OUTPUT_FORMAT = "polars"
 DEFAULT_CHUNKSIZE = 500_000
+# Column aggregated by the select_max benchmark.
+MAX_COLUMN = "wage"
 
 
 def extension_branch() -> str:
@@ -96,8 +98,8 @@ def get_con(parallel: bool = False) -> duckdb.DuckDBPyConnection:
 
     `parallel=True` disables insertion-order preservation, which is what lets
     `COPY ... (PER_THREAD_OUTPUT true)` write one file per thread instead of
-    funnelling every row through a single ordered sink. Only the
-    read_all_parquet sink uses it; the read-only tasks keep the default
+    funnelling every row through a single ordered sink. The parquet sink and
+    the select_max aggregate use it; tasks that return rows keep the default
     (ordered) behavior so their row order still matches the source file.
     """
     con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
@@ -305,3 +307,32 @@ def read_all_pyreadstat_chunked(
             row_limit=min(chunksize, n_rows - offset),
             output_format=OUTPUT_FORMAT,
         )
+
+
+def select_max_pyreadstat(in_file: str | Path, file_format: str) -> float:
+    """Read only MAX_COLUMN with pyreadstat and return its maximum.
+
+    `usecols` prunes the other columns, the pyreadstat counterpart of the
+    column pushdown the other tools get.
+    """
+    data, _meta = pyreadstat_reader(file_format)(
+        str(in_file), usecols=[MAX_COLUMN], output_format=OUTPUT_FORMAT
+    )
+    return data[MAX_COLUMN].max()
+
+
+def select_max_polars_readstat(
+    in_file: str | Path, file_format: str
+) -> pl.DataFrame:
+    """Aggregate MAX_COLUMN with polars-readstat, pushing the selection down."""
+    path = polars_readstat_path(in_file, file_format)
+    return scan_readstat(str(path)).select(pl.col(MAX_COLUMN).max()).collect()
+
+
+def select_max_duckdb(
+    con: duckdb.DuckDBPyConnection, in_file: str | Path, file_format: str
+) -> list[tuple]:
+    """Aggregate MAX_COLUMN with DuckDB over read_stat()."""
+    return con.sql(
+        f"SELECT max({MAX_COLUMN}) FROM {read_stat_call(in_file, file_format)}"
+    ).fetchall()

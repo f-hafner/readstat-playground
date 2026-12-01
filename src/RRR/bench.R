@@ -3,12 +3,14 @@
 #
 # Mirrors src/snake/bench.py: times haven::read_sav()/read_dta() and DuckDB
 # queries over the read_stat() extension on data/cbs/file.<format> (or
-# $IN_FILE), both plain reads and reads followed by a parquet sink, and writes
-# the elapsed time to a CSV file passed as the first command line argument.
+# $IN_FILE), for plain reads, reads followed by a parquet sink, and a max()
+# aggregate, and writes the elapsed time to a CSV file passed as the first
+# command line argument.
 #
 # Usage: Rscript bench.R <result_file> [sav|sav_row_compress|dta]
 #
-# Every task reads the whole file (there is no row limit). read_all_chunked is
+# Every task reads all rows (there is no row limit); select_max reads only
+# MAX_COLUMN. read_all_chunked is
 # Python-only: it reads the file in slices with pyreadstat's row_offset, and
 # haven has no equivalent, so it is omitted here. The parquet sink uses
 # arrow::write_parquet() for haven and COPY ... (FORMAT parquet) for DuckDB;
@@ -38,6 +40,8 @@ FORMATS <- names(READERS)
 DATASET <- "cbs"
 # Rows per fetched batch, mirroring DEFAULT_CHUNKSIZE in src/snake/readers.py.
 CHUNKSIZE <- 500000
+# Column aggregated by the select_max benchmark (MAX_COLUMN in readers.py).
+MAX_COLUMN <- "wage"
 
 in_file <- "data/cbs/file.sav"
 file_format <- "sav"
@@ -81,8 +85,9 @@ read_stat_call <- function() {
 
 # Mirrors get_con() in src/snake/readers.py: connection setup (including
 # loading the extension) happens outside the timed region. `parallel = TRUE`
-# matches the Python parquet sink: it lets COPY write one file per thread by
-# giving up insertion order.
+# matches the Python parquet sink and the select_max aggregate: COPY can write
+# one file per thread, and an aggregate can use multiple threads, by giving up
+# insertion order.
 get_con <- function(parallel = FALSE) {
   con <- DBI::dbConnect(
     duckdb::duckdb(
@@ -154,6 +159,21 @@ time_read_all_parquet <- function() {
 }
 
 
+# Mirrors time_select_max() in src/snake/bench.py: haven reads only MAX_COLUMN
+# (col_select) and the maximum is computed here. all_of() marks MAX_COLUMN as a
+# data variable (a bare external vector is deprecated in tidyselect).
+time_select_max <- function() {
+  read_func <- reader()
+  tic()
+  df <- read_func(in_file, col_select = tidyselect::all_of(MAX_COLUMN))
+  max(df[[MAX_COLUMN]])
+  toc_out <- toc(quiet = TRUE)
+  elapsed <- unname(toc_out$toc - toc_out$tic)
+  log_info("select_max took %.4fs", elapsed)
+  elapsed
+}
+
+
 ### agent-edited: loading via duckdb
 # Mirrors time_read_all_duckdb() in src/snake/bench.py: the connection is set
 # up before timing starts, only the query (and its batched consumption) is
@@ -194,6 +214,24 @@ time_read_all_parquet_duck <- function() {
   DBI::dbDisconnect(con, shutdown = TRUE)
   elapsed <- unname(toc_out$toc - toc_out$tic)
   log_info("read_all_parquet_duck took %.4fs", elapsed)
+  elapsed
+}
+
+
+# Mirrors time_select_max_duckdb() in src/snake/bench.py: only the aggregate
+# query is timed, and the aggregate runs on a parallel connection (it does not
+# depend on row order).
+time_select_max_duck <- function() {
+  con <- get_con(parallel = TRUE)
+  tic()
+  DBI::dbGetQuery(
+    con,
+    sprintf("SELECT max(%s) FROM %s", MAX_COLUMN, read_stat_call())
+  )
+  toc_out <- toc(quiet = TRUE)
+  DBI::dbDisconnect(con, shutdown = TRUE)
+  elapsed <- unname(toc_out$toc - toc_out$tic)
+  log_info("select_max_duck took %.4fs", elapsed)
   elapsed
 }
 
@@ -243,7 +281,9 @@ main <- function(file_name, format_arg = "sav") {
     list(task = "read_all", tool = "haven", fn = time_read_all),
     list(task = "read_all", tool = "duckdb", fn = time_read_all_duck),
     list(task = "read_all_parquet", tool = "haven", fn = time_read_all_parquet),
-    list(task = "read_all_parquet", tool = "duckdb", fn = time_read_all_parquet_duck)
+    list(task = "read_all_parquet", tool = "duckdb", fn = time_read_all_parquet_duck),
+    list(task = "select_max", tool = "haven", fn = time_select_max),
+    list(task = "select_max", tool = "duckdb", fn = time_select_max_duck)
   )
   benchmark_labels <- vapply(
     benchmark_set,

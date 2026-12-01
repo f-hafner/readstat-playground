@@ -73,11 +73,14 @@ pyreadstat ground truth changes.
   the canonical task name (`read_all`, `read_all_chunked`, `read_all_parquet`)
   and `tool` is the implementation label (`pyreadstat`, `polars_readstat`,
   `duckdb`). `read_all_chunked` is currently **disabled** (commented out in
-  Python); `read_all` and `read_all_parquet` are active. Current order:
-  `(read_all, pyreadstat)`, `(read_all, polars_readstat)`, `(read_all, duckdb)`,
-  `(read_all_parquet, pyreadstat)`, `(read_all_parquet, polars_readstat)`,
-  `(read_all_parquet, duckdb)`. Every task reads the whole file: there is **no
-  row limit** (`LIMIT`, `row_limit`, or `n_max`) in any client.
+  Python); `read_all`, `read_all_parquet`, and `select_max` are active. Current
+  order: `(read_all, pyreadstat)`, `(read_all, polars_readstat)`,
+  `(read_all, duckdb)`, `(read_all_parquet, pyreadstat)`,
+  `(read_all_parquet, polars_readstat)`, `(read_all_parquet, duckdb)`,
+  `(select_max, pyreadstat)`, `(select_max, polars_readstat)`,
+  `(select_max, duckdb)`. Every task reads all rows: there is **no
+  row limit** (`LIMIT`, `row_limit`, or `n_max`) in any client. `select_max`
+  reads only `MAX_COLUMN` (`wage`), which each client prunes or pushes down.
 - R's `benchmark_set` is a list of entries of the form
   `list(task = ..., tool = ..., fn = ...)`. Use the same `task` labels as
   Python and keep the order identical; the R tools are `haven` (ground truth)
@@ -148,8 +151,9 @@ pyreadstat ground truth changes.
   That only happens on a connection opened with `get_con(parallel=True)`, which
   runs `SET preserve_insertion_order=false`: with the default (ordered) config
   DuckDB funnels the copy through one ordered sink and writes a single file at
-  ~100% CPU. Only the parquet-sink tasks pass `parallel=True`; every
-  other task keeps insertion order so row order still matches the source file
+  ~100% CPU. The parquet-sink tasks and the `select_max` aggregate pass
+  `parallel=True` (an aggregate does not depend on row order); every other
+  task keeps insertion order so row order still matches the source file
   (needed by `verify_readers.py` and by chunk-by-chunk comparisons).
   `bench.py` writes into a `tempfile.TemporaryDirectory` opened around the
   benchmark run, and `bench.R` uses `tempfile()` paths removed by `on.exit`,
@@ -158,6 +162,15 @@ pyreadstat ground truth changes.
   (FORMAT parquet, PER_THREAD_OUTPUT true)` on `get_con(parallel = TRUE)`.
   There is no SQL mirror (intentional; keep the omission documented in
   `src/duck/bench.sql` and `src/bench/run.sh`).
+- Select max (`MAX_COLUMN = "wage"` in `readers.py`, `MAX_COLUMN` in
+  `bench.R`): reads all rows but only that column. pyreadstat passes
+  `usecols=[MAX_COLUMN]` and then `.max()`; polars-readstat uses
+  `scan_readstat(...).select(pl.col(MAX_COLUMN).max())`; R haven passes
+  `col_select = tidyselect::all_of(MAX_COLUMN)` and then `max()`; the DuckDB
+  clients (Python, R) run `SELECT max(wage) FROM read_stat(...)` on
+  `get_con(parallel=True)`, and SQL runs the same query after
+  `SET THREADS TO 4` / `SET preserve_insertion_order=false` between
+  `.timer off` and `.timer on` so the SETs are not timed.
 - Format override: `sav_row_compress` files use a `.sav_row_compress`
   extension that the extension does not recognize, so `read_stat_call()` and
   the SQL mirror pass `format = 'sav'` for it (`@@FORMAT_PARAM@@` is that
@@ -254,10 +267,10 @@ There are three DuckDB surfaces to keep in sync:
        | sed -nE 's/^Run Time \(s\): real ([0-9.]+) .*/\1/p')
      ```
    - Then writes one row per `(task, tool)` pair, including format, size, and
-     branch (indices follow the order of the queries in `bench.sql`; only
-     `read_all` is active right now):
+     branch (indices follow the order of the queries in `bench.sql`):
      ```bash
      printf "%s,%s,%s,%s,%s,%s,%s\n" sql read_all duckdb "$FORMAT" "$SIZE" "${duckdb_times[0]}" "$BRANCH" >> "$CSV"
+     printf "%s,%s,%s,%s,%s,%s,%s\n" sql select_max duckdb "$FORMAT" "$SIZE" "${duckdb_times[1]}" "$BRANCH" >> "$CSV"
      ```
    - `run.sh` loops over the selected formats (default: all of `sav`,
      `sav_row_compress`, `dta`), exports `IN_FILE`, `FORMAT`, and `SIZE`, and
@@ -272,6 +285,7 @@ There are three DuckDB surfaces to keep in sync:
 |------|---------------------------|-----------------|---------|------------|-------------------|
 | `read_all` | read every column of the whole file | `fetch_record_batch(rows_per_batch=DEFAULT_CHUNKSIZE)`, discarded | read every column | `dbFetch(n = CHUNKSIZE)` loop, discarded | `FROM read_stat(...)` |
 | `read_all_parquet` | whole file written with `ParquetWriter` | `COPY ... TO '<dir>'` with `PER_THREAD_OUTPUT` | haven read + `arrow::write_parquet()` | `COPY ... TO '<dir>'` with `PER_THREAD_OUTPUT` | — |
+| `select_max` | `usecols=['wage']`, then `max()` | `SELECT max(wage) FROM read_stat(...)` | `col_select = 'wage'`, then `max()` | `SELECT max(wage) FROM read_stat(...)` | `SELECT max(wage) FROM read_stat(...)` |
 | `read_all_chunked` *(disabled)* | manual `row_offset`/`row_limit` slices with `chunksize=300_000` | — | — (no haven equivalent) | — | — (no SQL equivalent) |
 
 The `read_all`/`read_all_chunked` batch loops (kept in the codebase) show a
@@ -284,9 +298,9 @@ progress bar.
 `arrow::write_parquet()` and DuckDB `COPY`), and `read_all_chunked` has no
 R/SQL equivalent; both omissions must stay documented in
 `src/duck/bench.sql` and `src/bench/run.sh`. R's `benchmark_set` mirrors
-Python's active task order and contents (the two `read_all` and two
-`read_all_parquet` entries), and commented-out entries must match across
-clients too.
+Python's active task order and contents (the two `read_all`, two
+`read_all_parquet`, and two `select_max` entries), and commented-out entries
+must match across clients too.
 
 ### Warmup sets
 

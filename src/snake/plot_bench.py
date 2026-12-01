@@ -8,9 +8,10 @@ block (`python, read_all, pyreadstat`). Rows are also tagged with the
 `duckdb-read-stat` branch; all branches are plotted by default, and `--branch`
 restricts the figure to one of them.
 
-`mean_timing.png` has four panels in a 2x2 grid: the top row is plain reads
-(`python: read`, `R: read`), the bottom row is reads followed by a parquet sink
-(`python: read + write parquet`, `R: read + write parquet`).
+`mean_timing.png` has six panels in a 3x2 grid: the top row is plain reads
+(`python: read`, `R: read`), the middle row is reads followed by a parquet sink
+(`python: read + write parquet`, `R: read + write parquet`), and the bottom row
+is the max() aggregate (`python: select max`, `R: select max`).
 `duckdb_speedup.png` uses the same grid
 but plots the ratio native/DuckDB per branch (above 1 means DuckDB is faster),
 using only the ground-truth native reader (pyreadstat for Python, haven for R);
@@ -70,9 +71,11 @@ TASK_LABELS = {
     "read_all": "read all rows",
     "read_all_parquet": "read all rows\n+ write parquet",
     "read_all_chunked": "read all rows (chunked)",
+    "select_max": "select max(wage)",
 }
 READ_TASKS = ["read_all", "read_all_chunked"]
 PARQUET_TASKS = ["read_all_parquet"]
+SELECT_TASKS = ["select_max"]
 
 # The chunked pyreadstat read is plotted as another variant of a full read,
 # next to the default pyreadstat and DuckDB bars.
@@ -129,6 +132,13 @@ SPEEDUP_PANELS = [
         PARQUET_TASKS,
         "haven",
     ),
+    (
+        "python: select max",
+        ["pyreadstat", "duckdb (python)"],
+        SELECT_TASKS,
+        "pyreadstat",
+    ),
+    ("R: select max", ["haven", "duckdb (R)"], SELECT_TASKS, "haven"),
 ]
 
 MEAN_PANELS = [
@@ -148,6 +158,12 @@ MEAN_PANELS = [
         ["haven", "duckdb (R)"],
         PARQUET_TASKS,
     ),
+    (
+        "python: select max",
+        ["pyreadstat", "polars_readstat", "duckdb (python)"],
+        SELECT_TASKS,
+    ),
+    ("R: select max", ["haven", "duckdb (R)"], SELECT_TASKS),
 ]
 
 
@@ -562,19 +578,22 @@ def _add_shared_legend(
         Patch(facecolor=colors[column], edgecolor="black", label=column)
         for column in columns
     ]
-    # Reserve a band at the bottom for the legend and the footnote.
-    fig.tight_layout(rect=(0, 0.16, 1, 1))
+    # Reserve a band at the bottom for the legend and the footnote. Use a
+    # roughly fixed band height in inches so taller (multi-row) figures do not
+    # get a huge gap below the panels.
+    band = min(0.16, 0.9 / fig.get_size_inches()[1])
+    fig.tight_layout(rect=(0, band, 1, 1))
     fig.legend(
         handles=handles,
         loc="center",
-        bbox_to_anchor=(0.5, 0.09),
+        bbox_to_anchor=(0.5, band * 0.55),
         ncol=min(len(handles), 4),
         frameon=False,
         title="tool (extension branch)",
     )
     fig.text(
         0.5,
-        0.02,
+        band * 0.1,
         branch_footnote(df),
         ha="center",
         va="bottom",
